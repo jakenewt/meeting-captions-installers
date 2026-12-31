@@ -1,0 +1,66 @@
+# Approves or withdraws a licence. It changes licences.json in this repository, using only the access that GitHub gives each run.
+# The original is public-page/licence.yml in the private repository: change it there first. This one is .github/workflows/licence.yml.
+# Anyone can read this repository and the log of each run, so nothing typed into the box is ever shown.
+name: Licences
+on:
+  workflow_dispatch:
+    inputs:
+      code:
+        description: PC code from the email
+        required: true
+        type: string
+      action:
+        description: What to do
+        required: true
+        default: Approve
+        type: choice
+        options: [Approve, Withdraw]
+permissions:
+  contents: write
+concurrency: licences
+jobs:
+  licence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Change the list
+        shell: python
+        run: |
+          import json, os, re, sys, time
+          LETTERS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+
+          def say(text, failed=False):
+              print(text)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                  f.write(f"## {'Not done' if failed else 'Done'}\n\n{text}\n")
+              sys.exit(1 if failed else 0)
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+              typed = json.load(f)["inputs"]
+          c, action = re.sub(r"[\s-]", "", typed["code"]).upper(), typed["action"]
+          if len(c) != 12 or any(x not in LETTERS for x in c) or LETTERS[sum((i + 1) * LETTERS.index(x) for i, x in enumerate(c[:11])) % 31] != c[11]:
+              say("That PC code isn't right. Copy it again from the email: it has 12 letters and numbers, such as ABCD-EFGH-JKMN.", True)
+          if action not in ("Approve", "Withdraw"):
+              say("Choose Approve or Withdraw.", True)
+          code = "-".join((c[:4], c[4:8], c[8:]))
+          with open("licences.json", encoding="utf-8") as f:      # if it's missing or damaged, stop: starting afresh would withdraw everyone
+              old = json.load(f)
+          approved = set(old["approved"])
+          if action == "Approve" and code in approved:
+              say(f"{code} was already approved. Nothing has changed.")
+          if action == "Withdraw" and code not in approved:
+              say(f"{code} isn't approved, so there was nothing to withdraw.")
+          approved ^= {code}
+          with open("licences.json", "w", encoding="utf-8") as f:
+              json.dump({"number": max(old["number"] + 1, int(time.time())), "approved": sorted(approved)}, f, indent=1)
+              f.write("\n")
+          say(f"{code} is approved. Their app unlocks by itself, usually within ten minutes if it is open and online." if action == "Approve" else
+              f"{code} is withdrawn. It takes effect the next time that PC is online, after any service that is running.")
+      - name: Save the list
+        run: |
+          git diff --quiet -- licences.json && exit 0
+          git -c user.name="Meeting Captions" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Update licences" licences.json
+          git push -q origin HEAD:main
